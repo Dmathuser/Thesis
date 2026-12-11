@@ -1,0 +1,552 @@
+%File: FLAIRS40.tex
+\documentclass[letterpaper]{article}
+\usepackage{flairs}
+\usepackage{times}
+\usepackage{helvet}
+\usepackage{courier}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\frenchspacing
+\setlength{\pdfpagewidth}{8.5in}
+\setlength{\pdfpageheight}{11in}
+\clubpenalty=10000
+\widowpenalty=10000
+
+\graphicspath{{gnuplot_figs/}{images/}}
+\DeclareMathOperator*{\argmax}{arg\,max}
+% Primitive input, expandable inside tabular (LaTeX's \input is not).
+\makeatletter
+\newcommand{\inputtable}[1]{\@@input #1 }
+\makeatother
+
+\pdfinfo{
+/Title (Temporal PIG: A Predict-Then-Verify Approach to Resisting the Noisy-TV Problem)
+/Keywords (reinforcement learning, intrinsic motivation, exploration, noisy-TV problem, information gain, learning progress)
+}
+
+\setcounter{secnumdepth}{0}
+
+\title{Temporal PIG: A Predict-Then-Verify Approach\\to Resisting the Noisy-TV Problem}
+
+% Anonymous author block for double-blind review.
+\author{Anonymous Submission}
+
+% Camera-ready author block (replace the anonymous block above):
+%
+% \author{David Mathews \and Larry D. Pyeatt\\
+% Department of Electrical Engineering and Computer Science\\
+% South Dakota School of Mines and Technology\\
+% Rapid City, SD 57701\\
+% \{David.Mathews, Larry.Pyeatt\}@sdsmt.edu
+% }
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\begin{quote}
+Curiosity-driven agents that reward predicted information gain are
+attracted to stochastic distractors, the Noisy-TV problem, because a
+prediction of learning is never checked against the learning that
+actually followed.  This paper studies a predict-then-verify variant
+of Predicted Information Gain (PIG) called Temporal PIG (TPIG).  After
+each transition, TPIG rewards the measured one-step decrease in PIG's
+divergence for the observed successor.  An outcome earns no reward
+until it has been observed at least twice.  The paper gives the
+estimator, a closed form for the reward, and its asymptotic decay.  In
+tabular grid worlds, TPIG makes 85 to 89\% fewer TV activations than
+PIG while discovering transitions at least as fast.  Matched ablations
+show that the verified reward, not optimistic initialization or the
+Q-learning backend, produces the reduction, and that bootstrapping
+undoes it.  A controlled study shows where the benefit ends: when the
+TV's outcomes repeat often, TPIG treats the TV like any other
+stochastic action.
+\end{quote}
+\end{abstract}
+
+\section{Introduction}
+
+Reinforcement learning (RL) agents that receive sparse or no external
+reward must generate \emph{intrinsic} rewards to drive
+exploration~\cite{DBLP:journals/corr/abs-1908-06976,FToCFaIM:Jurgen,Oudeyer2007intrinsic}.
+Common choices include count-based
+novelty~\cite{Bellemare2016counting,DBLP:journals/corr/TangHFSCDSTA16},
+prediction error~\cite{Pathak2017ICM,Burda2019RND}, and
+information-theoretic quantities~\cite{Rein:VIME,10.3389/fncir.2013.00037}.
+All of these share a weakness known as the \emph{Noisy-TV
+problem}~\cite{Burda2019curiosity}.  A television that shows a random
+channel each time its remote is pressed always looks novel and always
+looks informative, so the agent keeps pressing the remote and learns
+nothing about the rest of its world.
+
+The underlying difficulty is that two kinds of uncertainty look alike
+to such an agent.  Epistemic uncertainty shrinks with experience.
+Aleatoric uncertainty, such as the next TV channel, does not.  Predicted
+Information Gain (PIG)~\cite{10.3389/fncir.2013.00037} selects the
+action whose outcome is expected to change the agent's transition model
+the most.  PIG's reward is \emph{open-loop} in the following sense: it is
+computed from the model before the outcome arrives and is never checked
+against the change that the outcome actually produced.  A stochastic
+TV keeps PIG's prediction high indefinitely.
+
+This paper studies a closed-loop alternative.  Temporal PIG (TPIG)
+evaluates PIG's divergence for the observed successor before and after
+the model update, and rewards the decrease.  The contributions are:
+\begin{itemize}
+  \item A precise statement of the estimator and the reward, including
+    a closed form and its asymptotic behavior
+    (the reward is zero for a first observation, $O(1/n)$ for
+    repeats of rare outcomes, and $O(n^{-3})$ for repeats of
+    common ones).
+  \item An evaluation on a common metric support against PIG, a
+    learning-progress baseline, and an optimistically initialized
+    Q-learner with zero reward, with ablations that isolate the
+    reward, the backend, bootstrapping, clipping, and tie-breaking.
+  \item A controlled study that varies the number of TVs and the
+    number of channels on a fixed map, which locates the boundary of
+    TPIG's benefit.
+\end{itemize}
+
+\section{Related Work}
+
+\emph{Count-based} methods reward rarely visited
+states~\cite{Bellemare2016counting,DBLP:journals/corr/TangHFSCDSTA16}
+and are directly vulnerable to the Noisy TV, since every channel is a
+new state.  \emph{Prediction-error} methods such as
+ICM~\cite{Pathak2017ICM} and RND~\cite{Burda2019RND} reward model
+error, and a large-scale study showed that they too are attracted to
+unpredictable transitions~\cite{Burda2019curiosity}.
+\emph{Information-theoretic} methods reward expected model change.
+VIME~\cite{Rein:VIME} maximizes information gain under a Bayesian
+neural network, and PIG~\cite{10.3389/fncir.2013.00037} does so for
+tabular transition models.  M\'{e}nard et
+al.~\shortcite{DBLP:journals/corr/abs-2007-13442} analyze
+sample-efficient reward-free exploration.
+
+Several methods target stochastic distractors directly.  Ensemble
+disagreement~\cite{Pathak2019disagreement} rewards epistemic
+uncertainty, which vanishes once ensemble members agree on a noisy
+outcome.  Mavor-Parker et
+al.~\shortcite{MavorParker2022aleatoric} estimate aleatoric uncertainty
+and subtract it from the reward.  Jarrett et
+al.~\shortcite{Jarrett2023hindsight} condition predictions on hindsight
+information so that irreducible noise is not rewarded.  Kovac et
+al.~\shortcite{DBLP:journals/corr/abs-2008-04388} sample goals by
+learning progress, and Ladosz et al.~\shortcite{Ladosz_2022} list
+stochastic distractors as an open problem.
+
+TPIG is closest to \emph{learning progress}, which rewards the
+decrease of prediction error over time~\cite{Oudeyer2007intrinsic}.
+Progress curiosity~\cite{Kim2020progress} applies this idea to world
+models to escape unlearnable noise, and Learning Progress
+Monitoring~\cite{Hou2026LPM} rewards model improvement across rounds
+and relates the signal to information gain.  The general principle of
+rewarding verified improvement is therefore not new.  The contribution
+here is narrower: a specific, analyzable progress signal built from
+PIG's divergence in the tabular setting, and an accounting of which
+parts of the resulting agent produce its behavior.  The experiments
+include a tabular learning-progress baseline for this reason.
+
+\section{Background}
+
+\subsection{Q-Learning}
+
+An agent that maintains action values $Q(s,a)$ updates them after each
+transition $(s,a,s')$ with reward $r$
+as~\cite{Watkins1992Qlearning,Sutton1998}
+\begin{equation}
+  Q(s,a) \leftarrow Q(s,a) + \alpha\bigl[r + \gamma \max_{a'} Q(s',a') - Q(s,a)\bigr],
+  \label{eq:TDQVF}
+\end{equation}
+where $\alpha$ is the step size and $\gamma$ the discount factor.  With
+$\gamma = 0$ the update reduces to a recency-weighted average of the
+rewards received for $(s,a)$.
+
+\subsection{Transition Estimator}
+
+The agent never knows the set of possible successors in advance, and
+the TV makes that set unbounded.  After $n$ observations of $(s,a)$
+with successor counts $c_x$, the agent's predictive distribution is
+\begin{equation}
+  \hat{\Theta}_{sax} = \frac{c_x}{n+1},
+  \label{eq:est}
+\end{equation}
+with the remaining mass $1/(n+1)$ reserved for successors not yet seen.
+This is the posterior predictive of a Dirichlet process with
+concentration~1, which is well defined on a countably infinite outcome
+space.  It results from initializing each pair's total count to one, and it
+avoids the closed-minded behavior in which a single observation makes
+an outcome look certain.
+
+\subsection{Predicted Information Gain}
+
+Let $\hat{\Theta}^{s\to x}_{sa\cdot}$ denote the estimate after one
+hypothetical additional observation of successor $x$.  PIG is
+\begin{equation}
+  \textrm{PIG}(s,a) = \sum_{x:\,c_x>0} \hat{\Theta}_{sax}\,
+  D\bigl(\hat{\Theta}^{s\to x}_{sa\cdot}\,\|\,\hat{\Theta}_{sa\cdot}\bigr),
+  \label{eq:PIG}
+\end{equation}
+where $D(p\|q) = \sum_{y:\,c_y>0} p_y \log_2 (p_y/q_y)$ is the
+KL-divergence~\cite{Kullback1951information} restricted to observed
+successors.  An unvisited $(s,a)$ has $\textrm{PIG} = \infty$, so PIG
+tries every action once.  PIG acts greedily on Eq.~\eqref{eq:PIG}.
+Because a TV press always produces a new outcome, the TV's PIG never
+drops.
+
+\section{Temporal PIG}
+
+\subsection{Reward}
+
+For a successor whose count is $c$ after $n$ observations of $(s,a)$,
+write $d(n,c) = D(\hat{\Theta}^{s\to x}_{sa\cdot}\|\hat{\Theta}_{sa\cdot})$.
+From Eq.~\eqref{eq:est} it has the closed form
+\begin{multline}
+  d(n,c) = \frac{c+1}{n+2}\log_2\frac{(c+1)(n+1)}{(n+2)\,c} \\
+  + \frac{n-c}{n+2}\log_2\frac{n+1}{n+2},
+  \label{eq:d}
+\end{multline}
+and $d(n,0) = \infty$.  After observing $(s,a,s')$, where $s'$ had
+count $c$, TPIG computes the divergence for $s'$ before and after the
+update and rewards the decrease:
+\begin{equation}
+  r_{\textrm{TPIG}} = \max\bigl(0,\; d(n,c) - d(n+1,c+1)\bigr),
+  \label{eq:TPIGReward}
+\end{equation}
+with the convention that $r_{\textrm{TPIG}} = 0$ when $c = 0$.  The
+first observation of any successor therefore earns nothing.  An outcome
+counts as learned only when a later observation confirms it.
+
+Eq.~\eqref{eq:TPIGReward} is not Bayesian information gain and is not
+the decrease of the expected quantity in Eq.~\eqref{eq:PIG}.  It is the
+one-step progress of PIG's pointwise divergence for the outcome that
+occurred, which places it in the learning-progress family.  The
+ablations below compare it with the decrease of expected PIG.
+
+\subsection{How the Reward Decays}
+
+A second-order expansion of Eq.~\eqref{eq:d}, confirmed numerically,
+gives three regimes:
+\begin{itemize}
+  \item \textbf{First observation} ($c=0$): $r = 0$ exactly.
+  \item \textbf{Rare outcome} ($c$ fixed, $n\to\infty$):
+    $d(n,c) \approx [(c+1)\log_2(1+1/c) - 1/\ln 2]/n$, so the
+    divergence and the reward are both $O(1/n)$.  For $c=1$,
+    $d \approx 0.557/n$.
+  \item \textbf{Common outcome} ($c = pn$, $0<p<1$ fixed):
+    $d(n,c) \approx (1+p)/(2pn^2\ln 2)$ and
+    $r \approx (1+p+2p^2)/(2p^2n^3\ln 2)$.
+\end{itemize}
+The decay in the last regime happens for any stochastic transition,
+structured or not, so the asymptotic rate alone does not separate
+signal from noise.  What separates them in the environments studied
+here is the first regime.  Each press of an unbounded TV produces a
+successor the agent has never seen, so every TV transition earns
+exactly zero reward.  Ordinary actions keep producing small positive
+rewards each time they confirm a known successor.  The mechanism is
+the zero reward for unconfirmed outcomes, and it holds only while the
+TV's outcomes rarely repeat.  The controlled study below tests that
+boundary.
+
+\subsection{Action Selection}
+
+TPIG uses the reward in Eq.~\eqref{eq:TDQVF} with $\alpha = 0.9$ and
+$\gamma = 0$, so $Q(s,a)$ tracks the most recent verified progress
+from $(s,a)$.  Q-values start at~1 (optimistic) and the agent acts
+greedily, breaking ties uniformly at random.  Bootstrapping
+($\gamma > 0$) is harmful here.  Every channel produces a new state
+whose Q-values are still at the optimistic value, so bootstrapping
+carries that optimism back to the TV action and recreates a novelty
+bonus.  The ablations quantify this.
+
+TPIG makes no convergence claim.  The reward is nonstationary, the
+step size is constant, and greedy selection does not guarantee
+infinite visitation, so the conditions of standard Q-learning
+convergence results~\cite{Watkins1992Qlearning} do not hold.  The
+$\epsilon$-greedy variant ETPIG takes a uniformly random action with
+probability $\epsilon$, and EPIG does the same for PIG.
+
+\section{Experimental Setup}
+
+\begin{figure}
+  \centering
+  \includegraphics[width=0.31\columnwidth]{4-TV.pdf}\hfill
+  \includegraphics[width=0.31\columnwidth]{1-TV.pdf}\hfill
+  \includegraphics[width=0.31\columnwidth]{No-TV.pdf}
+  \caption{Environments: 4-TV ($4\times4$), 1-TV ($5\times5$), and
+    No-TV ($6\times6$).  Semicircles are TVs, and arrows mark one-way
+    walls.  The agent starts in cell~5, numbered from~0 in row-major
+    order from the top left.  Moving into a TV activates it.}
+  \label{Fig:Sim}
+\end{figure}
+
+\subsection{Environments}
+
+\figurename~\ref{Fig:Sim} shows the three grid worlds.  Each action
+moves the agent one cell in a cardinal direction with probability 0.9
+and leaves it in place with probability 0.1.  Moving into a wall
+leaves the agent in place.  A TV sits on a wall.  Moving into it leaves
+the agent's cell unchanged and sets the channel component of the
+observation, so the agent's state is the pair (cell, channel).  Any
+other move resets the channel to~0.  The channel has no effect on the
+dynamics.
+
+In the main experiments the channel is a counter that increments on
+every activation.  It is deterministic given the full history, but it
+never repeats, so from the agent's point of view each activation leads
+to a successor it has never observed.  The number of distinct
+successors of a TV action grows by one with each press.  For a tabular
+learner this is equivalent to drawing each channel from an unbounded
+set.  The controlled study replaces the counter with a channel drawn
+uniformly from $\{1,\dots,K\}$, which makes the TV's outcomes repeat.
+It uses one $6\times6$ map with 1, 2, or 4 TVs and the same physical
+layout as No-TV.
+
+Each run lasts 1000 steps with no extrinsic reward.  Each configuration
+is run for 100 trials.  Trial $i$ seeds the environment and the agent
+with $i$, and channels use a separate seeded stream, so every trial is
+reproducible.  The simulator is written in C++ and needs no GPU.  The
+full set of 14{,}700 trials runs in under ten seconds on a 32-core
+workstation.  Code and data will be released upon publication.
+
+\subsection{Metrics}
+
+All metrics are computed on the fixed set of true transitions, using
+the agent's experience pooled over channels, so every policy is scored
+on the same support.
+\begin{itemize}
+  \item \textbf{Cumulative TV activations}: number of TV presses so far.
+  \item \textbf{Undiscovered transitions}: number of $(s,a,s')$ with
+    nonzero true probability that the agent has not yet observed, out
+    of 112 (4-TV), 165 (1-TV), and 256 (No-TV).
+  \item \textbf{Model error}: total-variation distance between the true
+    and empirical successor distributions, averaged over all $(s,a)$.
+    An unvisited pair counts as~1.
+\end{itemize}
+Differences are tested with Welch's $t$-test on final values over the
+100 trials.
+
+\subsection{Policies}
+
+The main comparison uses Random Walk, PIG, EPIG, TPIG, ETPIG
+($\epsilon = 0.1$), and two baselines with the same Q-learning backend
+as TPIG.  \emph{Optimistic Q} uses reward $r=0$, so it isolates the
+effect of optimistic initialization.  \emph{LP} is a tabular
+learning-progress agent~\cite{Oudeyer2007intrinsic}.  Its prediction
+error for $(s,a,s')$ is $1-\hat{\Theta}_{sas'}$, and its reward is the
+mean error over the previous three visits to $(s,a)$ minus the mean
+over the latest three.
+
+\section{Results}
+
+\begin{table}
+  \centering
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{lccc}
+    \toprule
+    Policy & TV act. & Undisc. & Error \\
+    \midrule
+    \inputtable{tables/main.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{Final values after 1000 steps (mean $\pm$ standard deviation
+    over 100 trials, lower is better).  Bold marks the best mean in
+    each column and any entry not significantly different from it
+    (Welch's $t$-test, $p \geq 0.05$).}
+  \label{Tab:Main}
+\end{table}
+
+\begin{figure*}
+  \centering
+  \input{gnuplot_figs/TV_4TV.tex}\hfill
+  \input{gnuplot_figs/Undisc_4TV.tex}\hfill
+  \input{gnuplot_figs/Err_4TV.tex}\\
+  \input{gnuplot_figs/TV_1TV.tex}\hfill
+  \input{gnuplot_figs/Undisc_1TV.tex}\hfill
+  \input{gnuplot_figs/Err_1TV.tex}
+  \caption{Metrics over time in the 4-TV (top) and 1-TV (bottom)
+    environments.  Shaded bands show $\pm 1$ standard deviation over
+    100 trials.}
+  \label{Fig:Curves}
+\end{figure*}
+
+\subsection{Main Comparison}
+
+Table~\ref{Tab:Main} and \figurename~\ref{Fig:Curves} summarize the
+results.  PIG is the most distracted policy.  It presses a TV 126.2
+times in 4-TV and 46.2 times in 1-TV, about twice as often as Random
+Walk.  TPIG presses 19.5 and 5.0 times, which is 85\% and 89\% fewer
+than PIG, and about a third of Optimistic Q's 61.6 and a quarter of
+its 19.9 ($p < 10^{-60}$ in all four comparisons).  Because Optimistic
+Q shares TPIG's backend, initialization, and tie-breaking, the
+difference comes from the verified reward.
+
+Avoiding the TV did not slow exploration.  In 4-TV, TPIG leaves the
+fewest transitions undiscovered (9.4 of 112) and has the lowest model
+error (0.042).  In 1-TV and No-TV, TPIG ends within 1.6 undiscovered
+transitions of PIG and Optimistic Q, and all three beat Random Walk.
+The only significant difference among them favors Optimistic Q in
+No-TV (62.2 versus 63.8, $p = 0.04$).  TPIG
+is not better on every metric.  Its model error in 1-TV and No-TV is
+higher than PIG's (0.104 versus 0.083, and 0.098 versus 0.078,
+$p < 10^{-5}$).  Once it has found a transition, it confirms it less
+often than PIG does.  \figurename~\ref{Fig:Curves} shows that TPIG's
+activation rate falls over time (8.7 presses in the first 200 steps of
+4-TV and 4.6 in the last 500), whereas PIG's rises (16.2 and 72.4).
+
+LP presses the TV least of all (13.3 and 3.0) but explores poorly.  It
+leaves 16.0, 68.2, and 99.3 transitions undiscovered, against 9.4,
+38.9, and 63.8 for TPIG, and its model error is two to three times
+higher.  The windowed error difference that suppresses LP's TV reward
+also suppresses its reward for ordinary actions.  TPIG offers the
+better trade-off between avoiding distractors and exploring.  Adding
+$\epsilon = 0.1$ changes PIG and TPIG little.
+
+\subsection{Ablations}
+
+\begin{table}
+  \centering
+  \small
+  \setlength{\tabcolsep}{2pt}
+  \begin{tabular}{lccccc}
+    \toprule
+    & 4-TV & 4-TV & 1-TV & 1-TV & No-TV \\
+    Variant & TV & Und. & TV & Und. & Und. \\
+    \midrule
+    \inputtable{tables/ablation.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{Ablations: final TV activations and undiscovered transitions
+    (means over 100 trials).  Each row changes one component of TPIG,
+    except the last two.}
+  \label{Tab:Ablation}
+\end{table}
+
+Table~\ref{Tab:Ablation} changes one component at a time.  Giving the
+Q-learner PIG's \emph{predicted} gain as its reward restores PIG's
+distraction (116.3 and 42.8 presses), so the backend alone does not
+explain TPIG's behavior.  The decrease of the \emph{expected} PIG
+of Eq.~\eqref{eq:PIG} helps less than the pointwise reward (84.6 and
+30.0).  Bootstrapping with $\gamma=0.9$ is the most damaging change
+(280.4 and 173.4), for the reason given above, although it explores
+the TV-free environment best (55.3 undiscovered).  A self-referential
+update that bootstraps from $Q(s,a)$ instead of $Q(s',a')$ only slows
+the decay of Q-values and lands between TPIG and Optimistic Q.
+Removing the clip at zero lets the negative reward that accompanies
+every newly discovered outcome push Q-values below zero, and
+exploration stalls within the first 250 steps.
+
+Tie-breaking matters more than any of these in 4-TV.  When ties go to
+the lowest-numbered action, both PIG and TPIG press a TV on about 98\%
+of steps (979.5 and 975.9).  After a press, every action in the new
+(cell, channel) state has the same initial value, and one TV in 4-TV
+faces up, the direction that wins the tie.  Each press therefore leads to
+another.  Random tie-breaking removes this artifact and is used
+throughout.
+
+\subsection{Varying the Distractor}
+
+\begin{table}
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{lcccccc}
+    \toprule
+    TVs & 1 & 2 & 4 & 4 & 4 & 4 \\
+    Channels $K$ & $\infty$ & $\infty$ & $\infty$ & 64 & 8 & 2 \\
+    \midrule
+    \inputtable{tables/family.tex}
+    \bottomrule
+  \end{tabular}
+  \caption{TV activations on one $6\times6$ map with varying numbers of
+    TVs and channels (means over 100 trials, bold as in
+    Table~\ref{Tab:Main}).}
+  \label{Tab:Family}
+\end{table}
+
+Table~\ref{Tab:Family} fixes the map and varies the distractor.  With
+unbounded channels, TPIG's activations grow from 2.5 to 12.0 as TVs
+are added, against 6.2 to 37.7 for PIG and 3.6 to 22.5 for Optimistic
+Q.  Undiscovered transitions stay between 61.7 and 64.3 for TPIG, PIG,
+and Optimistic Q in every setting, so the reduction costs no exploration.
+With 64 or 8 channels the result barely changes.  With 2 channels,
+TPIG's advantage disappears (19.4 activations against 21.3 for Random
+Walk and 21.4 for Optimistic Q).  Each channel then recurs about every
+other press, the TV's outcomes are confirmed like those of any other
+stochastic action, and the reward no longer singles the TV out.  LP
+avoids the TV at every setting but, as in the main comparison, at a
+large cost in exploration.
+
+\subsection{Sensitivity}
+
+TPIG depends strongly on $\alpha$ and $\gamma$.  With $\gamma=0$,
+lowering $\alpha$ to 0.5 and 0.1 raises 4-TV activations to 49.7 and
+61.3 (1-TV: 14.0 and 19.6).  A small $\alpha$ keeps Q-values near the
+optimistic start for longer, and the agent then behaves like
+Optimistic Q.  Any $\gamma \geq 0.5$ with $\alpha \geq 0.5$ raises
+4-TV activations to between 242 and 309.  Larger $\epsilon$ increases
+ETPIG's activations (22.3, 29.6, and 39.0 in 4-TV for
+$\epsilon = 0.1$, 0.3, and 0.5) and slightly reduces EPIG's (124.7,
+120.0, and 110.7).  Random actions dilute TPIG's learned avoidance but
+help PIG escape the TV.
+
+\section{Discussion}
+
+TPIG resists the Noisy TV in these environments because it refuses
+to reward an outcome until a later observation confirms it, and the
+outcomes of an unbounded TV are never confirmed.  This is a property
+of the reward, not of the backend or initialization, as the
+Optimistic Q and predicted-reward ablations show.  It is also a
+narrower property than ``separating epistemic from aleatoric
+uncertainty.''  A TV with few channels is confirmed like any other
+stochastic action, and TPIG then treats it as one.  Methods that model
+aleatoric uncertainty
+explicitly~\cite{MavorParker2022aleatoric,Jarrett2023hindsight} or
+that measure disagreement~\cite{Pathak2019disagreement} target that
+case.  TPIG targets distractors whose outcomes rarely repeat within
+the agent's experience, which is the setting in which count-based and
+PIG-style rewards fail worst.
+
+The results also show how much of an exploration agent's behavior can
+come from details that a description leaves out.  Tie-breaking alone
+turns a functional agent into one that presses the TV on 98\% of
+steps.  Bootstrapping, normally a strength of temporal-difference
+learning, carries optimism from novel channel states back to the TV.
+Both effects are large enough to dominate any comparison between
+reward functions, and both should be reported for intrinsic-reward
+agents that use optimistic initialization.
+
+\subsection{Limitations}
+
+The environments are small and tabular, and the TV is a worst case for
+novelty seeking.  TPIG's resistance depends on outcomes that do not
+repeat, and the controlled study shows that the benefit disappears
+when they do.  The experiments do not test downstream tasks, so they
+show that TPIG gathers a model with fewer wasted actions, not that
+the model yields better plans.  Comparisons with disagreement,
+aleatoric-uncertainty, and hindsight methods, and with exact Bayesian
+information gain, require either function approximation or a known
+finite outcome space, and are left for future work.  Extending the
+reward to deep models such as ICM or RND is a hypothesis, not a
+result of this paper.
+
+\section{Conclusion}
+
+Temporal PIG rewards the measured one-step decrease in PIG's
+divergence and gives no reward for unconfirmed outcomes.  In tabular
+grid worlds with unbounded Noisy TVs, it presses the TVs 85 to 89\%
+less often than PIG while exploring as fast, and matched ablations
+attribute the gain to the verified reward.  Its benefit is limited to
+distractors whose outcomes rarely repeat, and it requires a myopic
+value update, because bootstrapping from novel states undoes it.
+Future work includes downstream task evaluation, comparison with
+dedicated noise-robust methods, and a function-approximation version
+of the verified reward.
+
+\bibliographystyle{flairs}
+\bibliography{Thesis_David_Mathews}
+
+\end{document}
